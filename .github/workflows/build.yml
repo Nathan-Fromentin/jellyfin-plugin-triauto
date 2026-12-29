@@ -1,22 +1,60 @@
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency: build-${{ github.ref }}
 jobs:
   build:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - { tfm: net10.0, name: TriAuto-Jellyfin-12 }
-          - { tfm: net9.0, name: TriAuto-Jellyfin-10.11 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet publish Jellyfin.Plugin.TriAuto.csproj -c Release -f ${{ matrix.tfm }} -o dist
+      - name: Compiler
+        run: |
+          V=$(cat VERSION)
+          dotnet publish Jellyfin.Plugin.TriAuto.csproj -c Release -f net10.0 -p:Version=$V.12 -o dist/net10.0
+          dotnet publish Jellyfin.Plugin.TriAuto.csproj -c Release -f net9.0 -p:Version=$V.10 -o dist/net9.0
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: dist/Jellyfin.Plugin.TriAuto.dll
+          name: dll
+          path: dist/*/Jellyfin.Plugin.TriAuto.dll
+
+  # Publie une version seulement quand le numéro du fichier VERSION est nouveau.
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          V=$(cat VERSION)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then echo "new=false"; else echo "new=true"; fi >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.new == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: dll
+          path: dist
+      - if: steps.check.outputs.new == 'true'
+        name: Publier
+        env:
+          V: ${{ steps.check.outputs.version }}
+        run: |
+          python3 tools/package.py
+          gh release create "v$V" release/*.zip --target "$GITHUB_SHA" --title "Tri Auto $V" --generate-notes
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "Catalogue : version $V"
+          git push
