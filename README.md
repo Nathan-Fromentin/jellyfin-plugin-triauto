@@ -33,6 +33,21 @@ puis chercher « Tri Auto » dans les logs. Décocher quand le résultat convien
   Un torrent en pause peut tromper ce contrôle : configurer un dossier séparé pour les
   téléchargements incomplets dans le client torrent, et ne pas le surveiller.
 
+## Gestionnaire de téléchargement
+
+Le bouton « Téléchargements » apparaît en haut de l'interface web pour les administrateurs. La page
+est aussi dans le menu du tableau de bord.
+
+- **Liens directs** : `http` et `https`, un par ligne.
+- **1fichier** : par l'API officielle, avec la clé API à saisir dans les réglages. Cette API est réservée
+  aux abonnés 1fichier. Le mode gratuit et les dossiers partagés (`/dir/`) ne sont pas pris en charge.
+- Pause, reprise après coupure ou redémarrage, plusieurs téléchargements à la fois (1 à 5).
+- Le nom de dossier facultatif crée un sous-dossier et aide au tri (« Dark S02 »).
+
+La clé API est enregistrée en clair dans la configuration de Jellyfin, comme celles des autres extensions.
+Le bouton est ajouté à la page au moment de son envoi : aucun fichier de Jellyfin n'est modifié.
+Il n'apparaît pas dans les applications qui n'utilisent pas l'interface web (téléviseurs notamment).
+
 ## Archives
 
 Avec « Extraire les vidéos des archives », le plugin ouvre les `.rar` (y compris `.part1.rar` et `.r00`),

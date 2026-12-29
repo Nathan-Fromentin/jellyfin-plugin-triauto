@@ -248,7 +248,13 @@ public sealed class DownloadManager : BackgroundService
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
         {
-            error = ex is OperationCanceledException ? "Le serveur ne répond plus" : ex.Message;
+            error = ex switch
+            {
+                OperationCanceledException => "Le serveur ne répond plus",
+                HttpRequestException => "Connexion au serveur impossible",
+                HttpIOException => "Connexion interrompue",
+                _ => ex.Message
+            };
             retry = TimeSpan.Zero;
         }
         catch (Exception ex)

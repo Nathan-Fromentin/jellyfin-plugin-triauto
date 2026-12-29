@@ -100,7 +100,7 @@ class Fake(BaseHTTPRequestHandler):
                 self.connection.shutdown(2)
                 self.close_connection = True
                 return
-            step = 128 * 1024 if self.path == "/lent.bin" else len(DATA)
+            step = 128 * 1024 if self.path.startswith("/lent") else len(DATA)
             for i in range(start, len(DATA), step):
                 self.wfile.write(DATA[i:i + step])
                 if step < len(DATA):
@@ -197,11 +197,20 @@ def ui():
             page.screenshot(path=shots / f"{label}-1-accueil.png")
             if not button.count():
                 continue
+            print(page.evaluate("""() => { const b = document.querySelector('#triAutoHomeButton');
+                return JSON.stringify([...b.parentNode.children].filter(e => e.getClientRects().length).map(e => {
+                  const r = e.getBoundingClientRect(); return [e.id || e.className.slice(0, 60), Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; })); }"""))
+            check(page.evaluate("""() => { const b = document.querySelector('#triAutoHomeButton'), r = b.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                const i = b.firstChild.getBoundingClientRect();
+                return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.width >= 30 && b.contains(hit) && i.width > 10 && i.width < 40
+                  && [...b.parentNode.children].every(e => { const o = e.getBoundingClientRect(); return e === b || !o.width || o.right <= r.left + 1 || o.left >= r.right - 1; }); }"""), f"bouton entier, cliquable, sans chevauchement ({label})")
             button.click()
             page.locator("#TriAutoDownloadsPage .taItem").first.wait_for(timeout=20000)
             check(page.locator("#triAutoHomeButton").count() <= 1, "un seul bouton")
             page.wait_for_timeout(1500)
             page.screenshot(path=shots / f"{label}-2-telechargements.png", full_page=True)
+            check(page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), f"pas de débordement ({label})")
             link = f"http://127.0.0.1:9999/{label}.bin"
             page.fill("#taLinks", link)
             page.locator("#taAddForm button[type=submit]").click()
@@ -214,10 +223,16 @@ def ui():
             page.screenshot(path=shots / f"{label}-3-reglages.png", full_page=True)
             if label == "ordinateur":
                 page.locator("[data-target=taUnknown]").click()
-                page.wait_for_timeout(2500)
+                dialog = page.locator(".directoryPicker, .formDialog").last
+                dialog.wait_for(timeout=10000)
+                page.wait_for_timeout(1500)
                 page.screenshot(path=shots / "ordinateur-4-dossiers.png")
-                page.keyboard.press("Escape")
-                page.wait_for_timeout(1000)
+                field = page.locator("#txtDirectoryPickerPath")
+                field.fill("/media/animes")
+                field.press("Enter")
+                check(wait(lambda: page.input_value("#taUnknown") == "/media/animes", 10), "sélecteur de dossiers")
+                field.wait_for(state="hidden", timeout=10000)
+                page.fill("#taUnknown", "")
             page.locator("#TriAutoForm button[type=submit]").click()
             page.wait_for_timeout(2500)
             page.close()
@@ -285,11 +300,13 @@ try:
     subprocess.run(["docker", "restart", "-t", "20", "jf"], check=True)
     check(wait(lambda: items().get("lent.bin", {}).get("Received", 0) > a, 90), "reprise après redémarrage de Jellyfin")
     ui()
-    api("POST", f"/TriAuto/Downloads/{ident}/Resume") if items()["lent.bin"]["Status"] == "Paused" else None
-    if items()["lent.bin"]["Status"] != "Done":
-        check(True, "suppression pendant le téléchargement")
-        api("DELETE", f"/TriAuto/Downloads/{ident}")
-        time.sleep(3)
+    api("POST", "/TriAuto/Downloads", {"Links": "http://127.0.0.1:9999/lent2.bin"})
+    wait(lambda: items()["lent2.bin"]["Received"] > 0, 20)
+    ident = items()["lent2.bin"]["Id"]
+    check(len(list(media.rglob(f"*{ident}*"))) == 1, "fichier partiel pendant le téléchargement")
+    api("DELETE", f"/TriAuto/Downloads/{ident}")
+    time.sleep(3)
+    check("lent2.bin" not in items(), "suppression pendant le téléchargement")
     check(not list(media.rglob(f"*{ident}*")), "aucun fichier partiel laissé")
 finally:
     out = subprocess.run(["docker", "logs", "jf"], capture_output=True, text=True)
