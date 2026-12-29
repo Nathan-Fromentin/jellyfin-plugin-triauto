@@ -2,11 +2,12 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Jellyfin.Plugin.TriAuto.Configuration;
 
 namespace Jellyfin.Plugin.TriAuto.Downloads;
 
-/// <summary>Obtient un lien de téléchargement par l'API officielle de 1fichier.</summary>
-public sealed class OneFichier
+/// <summary>Obtient un lien 1fichier, par l'API officielle ou avec les identifiants du compte.</summary>
+public sealed class OneFichier : IDisposable
 {
     private static readonly Regex Link = new(
         @"^https?://(?:www\.)?(?:1fichier\.com|alterupload\.com|cjoint\.net|desfichiers\.(?:com|net)|dfichiers\.com|megadl\.fr|mesfichiers\.org|piecejointe\.net|pjointe\.com|tenvoi\.com|dl4free\.com)(?<path>/.*)?$",
@@ -19,6 +20,7 @@ public sealed class OneFichier
 
     private readonly IHttpClientFactory _http;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly OneFichierSite _site = new();
     private DateTime _next = DateTime.MinValue;
 
     public OneFichier(IHttpClientFactory http)
@@ -31,7 +33,16 @@ public sealed class OneFichier
 
     public static bool Matches(string url) => Link.IsMatch(url);
 
-    public async Task<Uri> ResolveAsync(string url, string? password, string apiKey, CancellationToken cancellationToken)
+    /// <summary>Un seul téléchargement 1fichier à la fois est permis.</summary>
+    public bool OneAtATime => _site.FreeMode && string.IsNullOrWhiteSpace(Plugin.Instance?.Configuration.OneFichierApiKey);
+
+    public void Dispose()
+    {
+        _site.Dispose();
+        _gate.Dispose();
+    }
+
+    public async Task<ResolvedLink> ResolveAsync(string url, string? password, PluginConfiguration config, CancellationToken cancellationToken)
     {
         var id = FileId.Match(Link.Match(url).Groups["path"].Value);
         if (!id.Success)
@@ -39,12 +50,63 @@ public sealed class OneFichier
             throw new DownloadException("Lien 1fichier non pris en charge (les dossiers partagés ne le sont pas)");
         }
 
-        if (string.IsNullOrWhiteSpace(apiKey))
+        var file = id.Groups["id"].Value.ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(config.OneFichierApiKey))
         {
-            throw new DownloadException("Clé API 1fichier manquante : ajoutez-la dans les réglages de Tri Auto");
+            return new ResolvedLink(await ResolveByApiAsync(file, password, config.OneFichierApiKey, cancellationToken).ConfigureAwait(false));
         }
 
-        var body = new Dictionary<string, object> { ["url"] = "https://1fichier.com/?" + id.Groups["id"].Value.ToLowerInvariant() };
+        if (string.IsNullOrWhiteSpace(config.OneFichierEmail) || string.IsNullOrEmpty(config.OneFichierPassword))
+        {
+            throw new DownloadException("Compte 1fichier manquant : ajoutez vos identifiants dans les réglages de Tri Auto");
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await _site.ResolveAsync(file, password, config.OneFichierEmail, config.OneFichierPassword, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Vérifie les identifiants enregistrés, pour le bouton de test.</summary>
+    public async Task<string> TestAsync(PluginConfiguration config, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(config.OneFichierApiKey))
+        {
+            return "Une clé API est enregistrée : elle est utilisée à la place de l'e-mail et du mot de passe. Videz-la pour tester la connexion";
+        }
+
+        if (string.IsNullOrWhiteSpace(config.OneFichierEmail) || string.IsNullOrEmpty(config.OneFichierPassword))
+        {
+            return "Aucun identifiant 1fichier enregistré";
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await _site.TestAsync(config.OneFichierEmail, config.OneFichierPassword, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is DownloadException or RetryLaterException)
+        {
+            return ex.Message;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return "Connexion au site 1fichier impossible";
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<Uri> ResolveByApiAsync(string file, string? password, string apiKey, CancellationToken cancellationToken)
+    {
+        var body = new Dictionary<string, object> { ["url"] = "https://1fichier.com/?" + file };
         if (!string.IsNullOrEmpty(password))
         {
             body["pass"] = password;

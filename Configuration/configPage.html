@@ -70,10 +70,17 @@
         </div>
         <div class="fieldDescription">Pour que les fichiers soient triés, ce dossier doit aussi être surveillé.</div>
         <div class="inputContainer"><input is="emby-input" type="number" min="1" max="5" id="taMax" label="Téléchargements simultanés (1 à 5)" data-key="MaxDownloads"></div>
+        <h3>Compte 1fichier</h3>
+        <div class="inputContainer"><input is="emby-input" type="text" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" id="taOfMail" label="Adresse e-mail" data-key="OneFichierEmail"></div>
         <div class="inputContainer">
-          <input is="emby-input" type="password" autocomplete="new-password" id="taApiKey" label="Clé API 1fichier" data-key="OneFichierApiKey">
-          <div class="fieldDescription">Nécessite un abonnement 1fichier. La clé se trouve sur 1fichier.com, dans les paramètres du compte.</div>
+          <input is="emby-input" type="password" autocomplete="new-password" id="taOfPass" label="Mot de passe" data-key="OneFichierPassword">
+          <div class="fieldDescription">Enregistré en clair dans la configuration de Jellyfin, sur ce serveur : utilisez un mot de passe qui ne sert nulle part ailleurs.</div>
         </div>
+        <div class="inputContainer">
+          <input is="emby-input" type="password" autocomplete="new-password" id="taApiKey" label="Ou clé API (facultatif, abonnés)" data-key="OneFichierApiKey">
+          <div class="fieldDescription">Si elle est remplie, elle remplace l'e-mail et le mot de passe. Nécessaire si le compte demande un code de validation.</div>
+        </div>
+        <button is="emby-button" type="button" id="taOfTest" class="raised block"><span>Enregistrer et tester la connexion</span></button>
         <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="ShowHomeButton"><span>Bouton « Téléchargements » sur l'accueil (administrateurs)</span></label>
         <button is="emby-button" type="button" id="taOpenDownloads" class="raised block"><span>Ouvrir les téléchargements</span></button>
 
@@ -120,10 +127,8 @@
         }).catch(fail);
       });
 
-      form.addEventListener('submit', function (e) {
-        e.preventDefault();
-        Dashboard.showLoadingMsg();
-        ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+      function save() {
+        return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
           fields().forEach(function (f) {
             var key = f.getAttribute('data-key');
             if (f.type === 'checkbox') {
@@ -132,12 +137,28 @@
               var n = parseInt(f.value, 10);
               if (!isNaN(n)) { config[key] = n; }
             } else {
-              config[key] = f.value.trim();
+              config[key] = f.type === 'password' ? f.value : f.value.trim();
             }
           });
           return ApiClient.updatePluginConfiguration(pluginId, config);
-        }).then(Dashboard.processPluginConfigurationUpdateResult).catch(fail);
+        });
+      }
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        Dashboard.showLoadingMsg();
+        save().then(Dashboard.processPluginConfigurationUpdateResult).catch(fail);
         return false;
+      });
+
+      page.querySelector('#taOfTest').addEventListener('click', function () {
+        Dashboard.showLoadingMsg();
+        save().then(function () {
+          return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('TriAuto/OneFichier/Test'), dataType: 'json' });
+        }).then(function (r) {
+          Dashboard.hideLoadingMsg();
+          Dashboard.alert(r.Message);
+        }).catch(fail);
       });
 
       Array.prototype.forEach.call(page.querySelectorAll('.taBrowse'), function (button) {

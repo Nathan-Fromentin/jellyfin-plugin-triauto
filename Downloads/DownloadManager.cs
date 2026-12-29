@@ -211,6 +211,12 @@ public sealed class DownloadManager : BackgroundService
                     continue;
                 }
 
+                if (_oneFichier.OneAtATime && OneFichier.Matches(item.Url)
+                    && _items.Any(i => _running.ContainsKey(i.Id) && OneFichier.Matches(i.Url)))
+                {
+                    continue;
+                }
+
                 item.Status = DownloadStatus.Downloading;
                 item.Message = string.Empty;
                 var running = new Running(CancellationTokenSource.CreateLinkedTokenSource(stoppingToken));
@@ -224,6 +230,7 @@ public sealed class DownloadManager : BackgroundService
     {
         string? error = null;
         TimeSpan? retry = null;
+        var counts = true;
         var before = item.Received;
         try
         {
@@ -241,6 +248,7 @@ public sealed class DownloadManager : BackgroundService
         {
             error = ex.Message;
             retry = ex.Delay;
+            counts = ex.IsFailure;
         }
         catch (UnauthorizedAccessException)
         {
@@ -275,6 +283,11 @@ public sealed class DownloadManager : BackgroundService
 
             if (error is not null && item.Status == DownloadStatus.Downloading)
             {
+                if (!counts)
+                {
+                    item.Attempts = 0;
+                }
+
                 Fail(item, error, retry, item.Received > before);
             }
             else if (item.Status == DownloadStatus.Downloading)
@@ -317,13 +330,14 @@ public sealed class DownloadManager : BackgroundService
         }
 
         Directory.CreateDirectory(item.Folder);
-        var source = OneFichier.Matches(item.Url)
-            ? await _oneFichier.ResolveAsync(item.Url, item.Password, Plugin.Instance!.Configuration.OneFichierApiKey, cancellationToken).ConfigureAwait(false)
-            : new Uri(item.Url);
+        var link = OneFichier.Matches(item.Url)
+            ? await _oneFichier.ResolveAsync(item.Url, item.Password, Plugin.Instance!.Configuration, cancellationToken).ConfigureAwait(false)
+            : new ResolvedLink(new Uri(item.Url));
+        var source = link.Address;
 
         var part = PartPath(item);
         var offset = File.Exists(part) ? new FileInfo(part).Length : 0;
-        using var response = await SendAsync(source, item, offset, cancellationToken).ConfigureAwait(false);
+        using var response = link.Response ?? await SendAsync(source, item, offset, cancellationToken).ConfigureAwait(false);
         var resumed = response.StatusCode == HttpStatusCode.PartialContent;
         CheckResponse(response, source);
 

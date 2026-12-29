@@ -61,6 +61,11 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public int MaxDownloads { get; set; } = 2;
 
+    public string OneFichierEmail { get; set; } = string.Empty;
+
+    public string OneFichierPassword { get; set; } = string.Empty;
+
+    /// <summary>Si elle est remplie, la clé API est utilisée à la place des identifiants.</summary>
     public string OneFichierApiKey { get; set; } = string.Empty;
 
     public bool ShowHomeButton { get; set; } = true;

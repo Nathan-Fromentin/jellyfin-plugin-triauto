@@ -67,11 +67,15 @@ public sealed class DownloadException : Exception
 /// <summary>Erreur passagère, avec un délai imposé avant le prochain essai.</summary>
 public sealed class RetryLaterException : Exception
 {
-    public RetryLaterException(string message, TimeSpan delay)
+    public RetryLaterException(string message, TimeSpan delay, bool isFailure = true)
         : base(message)
     {
         Delay = delay;
+        IsFailure = isFailure;
     }
 
     public TimeSpan Delay { get; }
+
+    /// <summary>Faux pour un délai normal du site, qui ne compte pas comme un échec.</summary>
+    public bool IsFailure { get; }
 }

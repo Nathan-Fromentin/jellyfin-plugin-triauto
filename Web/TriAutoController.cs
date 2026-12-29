@@ -23,10 +23,12 @@ public sealed class AddDownloadsRequest
 public class TriAutoController : ControllerBase
 {
     private readonly DownloadManager _downloads;
+    private readonly OneFichier _oneFichier;
 
-    public TriAutoController(DownloadManager downloads)
+    public TriAutoController(DownloadManager downloads, OneFichier oneFichier)
     {
         _downloads = downloads;
+        _oneFichier = oneFichier;
     }
 
     [HttpGet("Downloads")]
@@ -51,6 +53,10 @@ public class TriAutoController : ControllerBase
         _downloads.ClearDone();
         return NoContent();
     }
+
+    [HttpPost("OneFichier/Test")]
+    public async Task<ActionResult<object>> TestOneFichier(CancellationToken cancellationToken)
+        => Ok(new { Message = await _oneFichier.TestAsync(Plugin.Instance!.Configuration, cancellationToken).ConfigureAwait(false) });
 
     /// <summary>Script du bouton d'accueil. Il ne contient aucune donnée, d'où l'accès libre.</summary>
     [HttpGet("Home.js")]

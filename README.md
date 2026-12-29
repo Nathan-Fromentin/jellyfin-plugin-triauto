@@ -39,12 +39,15 @@ Le bouton « Téléchargements » apparaît en haut de l'interface web pour les 
 est aussi dans le menu du tableau de bord.
 
 - **Liens directs** : `http` et `https`, un par ligne.
-- **1fichier** : par l'API officielle, avec la clé API à saisir dans les réglages. Cette API est réservée
-  aux abonnés 1fichier. Le mode gratuit et les dossiers partagés (`/dir/`) ne sont pas pris en charge.
+- **1fichier** : avec l'e-mail et le mot de passe du compte, ou avec une clé API (réservée aux abonnés).
+  La clé est prioritaire si elle est remplie. Avec un compte gratuit, les téléchargements se font un par
+  un en respectant les délais du site. Les dossiers partagés (`/dir/`) ne sont pas pris en charge.
+  La connexion par identifiants lit les pages du site : elle peut cesser de marcher si 1fichier les change.
+  Son déroulé s'inspire de l'extension 1fichier de [pyLoad](https://github.com/pyload/pyload).
 - Pause, reprise après coupure ou redémarrage, plusieurs téléchargements à la fois (1 à 5).
 - Le nom de dossier facultatif crée un sous-dossier et aide au tri (« Dark S02 »).
 
-La clé API est enregistrée en clair dans la configuration de Jellyfin, comme celles des autres extensions.
+Le mot de passe et la clé API sont enregistrés en clair dans la configuration de Jellyfin.
 Le bouton est ajouté à la page au moment de son envoi : aucun fichier de Jellyfin n'est modifié.
 Il n'apparaît pas dans les applications qui n'utilisent pas l'interface web (téléviseurs notamment).
 

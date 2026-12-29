@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -37,6 +38,8 @@ KEY = "cle-de-test-123"
 DATA = os.urandom(6 * 1024 * 1024)
 MD5 = hashlib.md5(DATA).hexdigest()
 hits, api_calls = [], []
+site_calls, free_pages, free_posts, expired = [], [], [], set()
+PASSWORD = " Mot&de+passe é%"
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -45,7 +48,65 @@ class Fake(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def html(self, text, code=200, headers=()):
+        raw = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        for h in headers:
+            self.send_header(*h)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def site_user(self):
+        m = re.search(r"SID=(\w+)", self.headers.get("Cookie") or "")
+        return m and m[1]
+
+    def site(self, form):
+        path, _, query = self.path[len("/site"):].partition("?")
+        user = self.site_user()
+        site_calls.append((path, query, form, user))
+        assert "LG=en" in (self.headers.get("Cookie") or "")
+        if path == "/login.pl":
+            if form is None:
+                return self.html('<form><input type="password" name="pass"></form>')
+            who = {("premium@test.fr", PASSWORD): "premium", ("gratuit@test.fr", PASSWORD): "gratuit"}.get((form.get("mail"), form.get("pass")))
+            if form.get("mail") == "code@test.fr":
+                return self.html('Two-factor authentication <input name="otp">')
+            if not who:
+                return self.html('<div>Invalid username or Password</div><input name="pass">')
+            return self.html("", 302, [("Location", "/site/console/"), ("Set-Cookie", f"SID={who}; Path=/")])
+        if path == "/console/abo.pl":
+            return self.html("<a href='/logout.pl'>x</a>" + ("Your plan, until 2027-08-25" if user == "premium" else "No plan"))
+        if query == "supprime00":
+            return self.html("<a href='/logout.pl'>x</a>File not found !")
+        if user in expired:
+            expired.discard(user)
+            return self.html("<a href='/login.pl'>Login</a>")
+        if user == "premium":
+            if query == "direct0000":
+                raw = DATA
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="Dark.S01E07.mkv"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                return self.wfile.write(raw)
+            return self.html("", 302, [("Location", f"http://127.0.0.1:9999/token/{query}")])
+        if query == "attente000":
+            return self.html("<a href='/logout.pl'>x</a><span>You must wait 30 minutes</span>")
+        if (form or {}).get("adz") == "a&b":
+            assert "save" not in form
+            free_posts.append(time.time())
+            return self.html(f"<a href='/logout.pl'>x</a><a href=\"http://127.0.0.1:9999/token/{query}\" class=\"ok\">Start your download</a>")
+        free_pages.append(time.time())
+        self.html(f"""<a href='/logout.pl'>x</a><script>var ct = 3;</script><form method="post" action="https://1fichier.com/?{query}">
+            <input type="hidden" name="adz" value="a&amp;b"><input type="checkbox" name="save" value="1"></form>""")
+
     def do_POST(self):
+        if self.path.startswith("/site"):
+            raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            return self.site(dict(urllib.parse.parse_qsl(raw, keep_blank_values=True)))
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         api_calls.append((time.time(), self.path, self.headers["Authorization"], body))
         fid = body["url"].split("?")[1]
@@ -66,7 +127,9 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        hits.append((self.path, self.headers.get("Range"), self.headers.get("Authorization")))
+        if self.path.startswith("/site"):
+            return self.site(None)
+        hits.append((self.path, self.headers.get("Range"), self.headers.get("Authorization"), self.headers.get("Cookie")))
         if self.path == "/redirige":
             self.send_response(302)
             self.send_header("Location", "/Alien.1979.1080p.mkv")
@@ -89,7 +152,8 @@ class Fake(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(DATA) - start))
         if start:
             self.send_header("Content-Range", f"bytes {start}-{len(DATA) - 1}/{len(DATA)}")
-        names = {"/token/bonfichier": "Dark.S01E04.mkv", "/token/motdepasse": "Dark.S01E05.mkv", "/piege": "../../../evasion.bin"}
+        names = {"/token/bonfichier": "Dark.S01E04.mkv", "/token/motdepasse": "Dark.S01E05.mkv", "/token/premium001": "Dark.S01E06.mkv", "/token/gratuit001": "Dark.S01E08.mkv",
+                 "/token/gratuit002": "Dark.S01E09.mkv", "/token/expire0001": "Dark.S01E10.mkv", "/piege": "../../../evasion.bin"}
         if self.path in names:
             self.send_header("Content-Disposition", f'attachment; filename="{names[self.path]}"')
         self.end_headers()
@@ -121,6 +185,7 @@ def check(ok, message):
 
 
 URL = "http://127.0.0.1:8096"
+PLUGIN = "/Plugins/6f0f7a523c1e4c0b9a558d2b7e41c9d3/Configuration"
 CLIENT = 'MediaBrowser Client="test", Device="test", DeviceId="test", Version="1"'
 token = None
 
@@ -169,7 +234,59 @@ def md5(p):
 def start():
     subprocess.run(["docker", "run", "-d", "--name", "jf", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
                     "-e", "TRIAUTO_1FICHIER_API=http://127.0.0.1:9999/v1",
+                    "-e", "TRIAUTO_1FICHIER_SITE=http://127.0.0.1:9999/site",
                     "-v", f"{config}:/config", "-v", f"{base}/cache:/cache", "-v", f"{media}:/media", image], check=True)
+
+
+def account(mail, password, key=""):
+    c = api("GET", PLUGIN)
+    c.update(OneFichierEmail=mail, OneFichierPassword=password, OneFichierApiKey=key)
+    api("POST", PLUGIN, c)
+
+
+def add(*ids):
+    api("POST", "/TriAuto/Downloads", {"Links": " ".join("https://1fichier.com/?" + i for i in ids)})
+
+
+def message(ident):
+    return next(((d["Status"], d["Message"]) for d in api("GET", "/TriAuto/Downloads") if ident in d["Name"]), ("", ""))
+
+
+def test():
+    return api("POST", "/TriAuto/OneFichier/Test")["Message"]
+
+
+def login_tests():
+    api("POST", "/TriAuto/Downloads/ClearDone")
+    ep = "series/Dark/Season 01/Dark.S01E%02d.mkv"
+    account("premium@test.fr", "faux")
+    add("refus00001", "refus00002", "refus00003")
+    check(wait(lambda: all(message(f"refus0000{n}")[0] == "Failed" for n in (1, 2, 3)), 40), "connexion : mauvais mot de passe signalé")
+    check("refusé" in message("refus00001")[1], message("refus00001")[1])
+    check(sum(1 for c in site_calls if c[0] == "/login.pl" and c[2]) == 1, "connexion : une seule tentative refusée pour trois liens")
+    account("code@test.fr", PASSWORD)
+    check("code de validation" in test(), "connexion : double validation expliquée")
+    account("premium@test.fr", PASSWORD)
+    text = test()
+    check("25/08/2027" in text, f"connexion : {text}")
+    add("premium001", "direct0000", "supprime00")
+    check(wait(lambda: md5(ep % 6) and md5(ep % 7), 90), "connexion : fichiers d'abonné téléchargés et triés")
+    check(wait(lambda: "supprimé" in message("supprime00")[1], 20), "connexion : fichier supprimé signalé")
+    expired.add("premium")
+    before = sum(1 for c in site_calls if c[0] == "/login.pl" and c[2])
+    add("expire0001")
+    check(wait(lambda: md5(ep % 10), 60), "connexion : session expirée renouvelée")
+    check(sum(1 for c in site_calls if c[0] == "/login.pl" and c[2]) == before + 1, "connexion : une seule reconnexion")
+    account("gratuit@test.fr", PASSWORD)
+    text = test()
+    check("Aucun abonnement" in text, f"connexion : {text}")
+    add("gratuit001", "gratuit002", "attente000")
+    check(wait(lambda: md5(ep % 8) and md5(ep % 9), 120), "compte gratuit : fichiers téléchargés et triés")
+    check(len(free_posts) == 2 and all(p - g >= 3 for g, p in zip(free_pages, free_posts)), "compte gratuit : compte à rebours respecté")
+    check(wait(lambda: message("attente000")[0] == "Queued" and "Délai" in message("attente000")[1], 30), f"compte gratuit : {message('attente000')}")
+    check(PASSWORD.strip() not in json.dumps(api("GET", "/TriAuto/Downloads"), ensure_ascii=False), "mot de passe absent de la liste")
+    token_hits = [h for h in hits if h[0].startswith("/token/")]
+    check(token_hits and not any(h[3] for h in token_hits), "session jamais envoyée au serveur de fichiers")
 
 
 def ui():
@@ -220,6 +337,19 @@ def ui():
             page.wait_for_timeout(2000)
             check(page.input_value("#taMovies") == "/media/films", f"réglages chargés ({label})")
             page.fill("#taMax", "4")
+            if label == "telephone":
+                page.fill("#taApiKey", "")
+                page.fill("#taOfMail", "premium@test.fr")
+                page.fill("#taOfPass", PASSWORD)
+                page.locator("#taOfTest").click()
+                try:
+                    page.get_by_text("Connexion réussie").first.wait_for(timeout=20000)
+                    check(True, "bouton de test de connexion")
+                except Exception:
+                    check(False, "bouton de test de connexion")
+                page.keyboard.press("Escape")
+                page.locator(".dialogContainer button, .MuiDialog-root button").first.click(timeout=5000) if page.locator(".dialogContainer button, .MuiDialog-root button").count() else None
+                page.wait_for_timeout(1000)
             page.screenshot(path=shots / f"{label}-3-reglages.png", full_page=True)
             if label == "ordinateur":
                 page.locator("[data-target=taUnknown]").click()
@@ -238,7 +368,7 @@ def ui():
             page.close()
         browser.close()
     saved = api("GET", "/Plugins/6f0f7a523c1e4c0b9a558d2b7e41c9d3/Configuration")
-    check(saved["MaxDownloads"] == 4 and saved["OneFichierApiKey"] == KEY and saved["MoviesPath"] == "/media/films", "réglages enregistrés")
+    check(saved["MaxDownloads"] == 4 and saved["OneFichierPassword"] == PASSWORD and saved["MoviesPath"] == "/media/films", "réglages enregistrés")
 
 
 log = ""
@@ -300,6 +430,7 @@ try:
     subprocess.run(["docker", "restart", "-t", "20", "jf"], check=True)
     check(wait(lambda: items().get("lent.bin", {}).get("Received", 0) > a, 90), "reprise après redémarrage de Jellyfin")
     ui()
+    login_tests()
     api("POST", "/TriAuto/Downloads", {"Links": "http://127.0.0.1:9999/lent2.bin"})
     wait(lambda: items()["lent2.bin"]["Received"] > 0, 20)
     ident = items()["lent2.bin"]["Id"]
@@ -313,7 +444,7 @@ finally:
     log += out.stdout + out.stderr
     subprocess.run(["docker", "rm", "-f", "jf"], stdout=subprocess.DEVNULL)
     print("\n".join(l[:300] for l in log.splitlines() if "Tri Auto" in l or "TriAuto" in l or "[ERR]" in l))
-check(KEY not in log, "clé API absente des logs")
+check(KEY not in log and PASSWORD.strip() not in log, "clé API et mot de passe absents des logs")
 lines, guilty = log.splitlines(), []
 for n, line in enumerate(lines):
     if "[ERR]" in line:
