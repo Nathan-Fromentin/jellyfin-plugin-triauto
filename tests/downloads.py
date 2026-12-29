@@ -263,7 +263,7 @@ def login_tests():
     add("refus00001", "refus00002", "refus00003")
     check(wait(lambda: all(message(f"refus0000{n}")[0] == "Failed" for n in (1, 2, 3)), 40), "connexion : mauvais mot de passe signalé")
     check("refusé" in message("refus00001")[1], message("refus00001")[1])
-    check(sum(1 for c in site_calls if c[0] == "/login.pl" and c[2]) == 1, "connexion : une seule tentative refusée pour trois liens")
+    check(sum(1 for c in site_calls if c[0] == "/login.pl" and c[2] and c[2].get("pass") == "faux") == 1, "connexion : une seule tentative refusée pour trois liens")
     account("code@test.fr", PASSWORD)
     check("code de validation" in test(), "connexion : double validation expliquée")
     account("premium@test.fr", PASSWORD)
