@@ -314,4 +314,16 @@ finally:
     subprocess.run(["docker", "rm", "-f", "jf"], stdout=subprocess.DEVNULL)
     print("\n".join(l[:300] for l in log.splitlines() if "Tri Auto" in l or "TriAuto" in l or "[ERR]" in l))
 check(KEY not in log, "clé API absente des logs")
+lines, guilty = log.splitlines(), []
+for n, line in enumerate(lines):
+    if "[ERR]" in line:
+        block = [line]
+        for following in lines[n + 1:n + 40]:
+            if re.match(r"\[\d\d:\d\d", following):
+                break
+            block.append(following)
+        print("trace :", " | ".join(x.strip()[:160] for x in block[:9]))
+        if any("Jellyfin.Plugin.TriAuto" in x for x in block):
+            guilty.append(line)
+check(not guilty, f"aucune erreur du serveur causée par l'extension : {guilty}")
 sys.exit(1 if errors else 0)
