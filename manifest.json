@@ -8,6 +8,22 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.1.0.12",
+        "changelog": "https://github.com/Nathan-Fromentin/jellyfin-plugin-triauto/releases/tag/v1.1.0",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Nathan-Fromentin/jellyfin-plugin-triauto/releases/download/v1.1.0/triauto_1.1.0.12.zip",
+        "checksum": "954ee10fd702853ad0dae6a36652daa2",
+        "timestamp": "2026-12-29T13:41:25Z"
+      },
+      {
+        "version": "1.1.0.10",
+        "changelog": "https://github.com/Nathan-Fromentin/jellyfin-plugin-triauto/releases/tag/v1.1.0",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/Nathan-Fromentin/jellyfin-plugin-triauto/releases/download/v1.1.0/triauto_1.1.0.10.zip",
+        "checksum": "1bd727b7856fe2c8c3afc82808b9923c",
+        "timestamp": "2026-12-29T13:41:25Z"
+      },
+      {
         "version": "1.0.1.12",
         "changelog": "https://github.com/Nathan-Fromentin/jellyfin-plugin-triauto/releases/tag/v1.0.1",
         "targetAbi": "12.0.0.0",
