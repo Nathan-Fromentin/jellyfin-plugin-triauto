@@ -20,7 +20,8 @@ pathlib.Path("release").mkdir(exist_ok=True)
 for tfm, version, abi in builds:
     archive = pathlib.Path("release") / f"triauto_{version}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(pathlib.Path("dist") / tfm / DLL, DLL)
+        for name in (DLL, "SharpCompress.dll"):
+            z.write(pathlib.Path("dist") / tfm / name, name)
     entries.append({
         "version": version,
         "changelog": f"https://github.com/{REPO}/releases/tag/v{base}",

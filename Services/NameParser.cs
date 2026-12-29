@@ -115,6 +115,13 @@ public static class NameParser
         return movie;
     }
 
+    /// <summary>Le nom contient une saison, une année ou une étiquette de qualité.</summary>
+    public static bool IsInformative(string value)
+    {
+        var name = StripGroup(Prepare(value));
+        return FirstMatch(name, SeasonEpisode, FolderSeason, Tag) is not null || LastYear(name) is not null;
+    }
+
     /// <summary>Clé de comparaison : sans accents, casse ni ponctuation.</summary>
     public static string Normalize(string value)
     {

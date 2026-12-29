@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -23,11 +23,32 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dll
-          path: dist/*/Jellyfin.Plugin.TriAuto.dll
+          path: |
+            dist/*/Jellyfin.Plugin.TriAuto.dll
+            dist/*/SharpCompress.dll
+
+  # Essai dans un vrai serveur Jellyfin, avec de vrais fichiers et de vraies archives.
+  integration:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tfm: net10.0, image: "jellyfin/jellyfin:12.4" }
+          - { tfm: net9.0, image: "jellyfin/jellyfin:10.11.0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dll
+          path: dist
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq rar p7zip-full
+      - run: python3 tests/integration.py "${{ matrix.image }}" "dist/${{ matrix.tfm }}"
 
   # Publie une version seulement quand le numéro du fichier VERSION est nouveau.
   release:
-    needs: build
+    needs: [build, integration]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

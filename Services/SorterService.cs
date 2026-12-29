@@ -5,6 +5,8 @@ using System.Text.RegularExpressions;
 using Jellyfin.Plugin.TriAuto.Configuration;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
+using SharpCompress.Archives;
+using SharpCompress.Common;
 
 namespace Jellyfin.Plugin.TriAuto.Services;
 
@@ -12,6 +14,9 @@ namespace Jellyfin.Plugin.TriAuto.Services;
 public sealed class SorterService
 {
     private const string TempSuffix = ".triauto-tmp";
+
+    // Dossier de travail créé à côté d'une archive : "Nom.triauto".
+    private const string WorkSuffix = ".triauto";
 
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -34,6 +39,8 @@ public sealed class SorterService
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, Observation> _seen = new();
     private readonly HashSet<string> _reported = new();
+    private readonly Dictionary<string, Observation> _seenArchives = new();
+    private readonly HashSet<string> _failedArchives = new();
     private HashSet<string>? _processed;
 
     public SorterService(ILibraryManager libraryManager, ILogger<SorterService> logger)
@@ -59,6 +66,12 @@ public sealed class SorterService
             {
                 // Un lancement manuel réaffiche tous les messages dans les logs.
                 _reported.Clear();
+                _failedArchives.Clear();
+            }
+
+            if (config.ExtractArchives)
+            {
+                await Task.Run(() => ExtractArchives(config, manual, cancellationToken), cancellationToken).ConfigureAwait(false);
             }
 
             var files = FindCandidates(config, manual);
@@ -98,8 +111,57 @@ public sealed class SorterService
     {
         var ready = new List<(string Root, FileInfo File)>();
         var current = new HashSet<string>();
-        var stability = TimeSpan.FromSeconds(Math.Max(10, config.StabilitySeconds));
+        var stability = Stability(config);
         var now = DateTime.UtcNow;
+
+        foreach (var (root, files) in WatchedFiles(config))
+        {
+            foreach (var file in files)
+            {
+                if (!VideoExtensions.Contains(file.Extension) || HasPartialMarker(file))
+                {
+                    continue;
+                }
+
+                long size;
+                DateTime modified;
+                try
+                {
+                    size = file.Length;
+                    modified = file.LastWriteTimeUtc;
+                }
+                catch (IOException)
+                {
+                    continue;
+                }
+
+                if (size == 0 || size < MinimumSize(config) || IsSample(file.Name, file.Directory?.Name, size))
+                {
+                    continue;
+                }
+
+                current.Add(file.FullName);
+                var stable = IsStable(_seen, file.FullName, size, modified, now, stability, manual);
+
+                // Une vidéo extraite n'apparaît sous son vrai nom qu'une fois complète.
+                if (stable || WorkFolder(file, root) is not null)
+                {
+                    ready.Add((root, file));
+                }
+            }
+        }
+
+        foreach (var gone in _seen.Keys.Where(k => !current.Contains(k)).ToList())
+        {
+            _seen.Remove(gone);
+            _reported.RemoveWhere(r => r.StartsWith(gone + "|", StringComparison.Ordinal));
+        }
+
+        return ready;
+    }
+
+    private IEnumerable<(string Root, IEnumerable<FileInfo> Files)> WatchedFiles(PluginConfiguration config)
+    {
         var destinations = new[] { config.MoviesPath, config.SeriesPath, config.AnimePath, config.AnimeMoviesPath, config.UnknownPath }
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .Select(FullPath)
@@ -125,59 +187,287 @@ public sealed class SorterService
                 continue;
             }
 
-            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", options))
-            {
-                if (!VideoExtensions.Contains(file.Extension)
-                    || destinations.Any(d => IsInside(file.FullName, d))
-                    || PartialSuffixes.Any(s => File.Exists(file.FullName + s)))
-                {
-                    continue;
-                }
+            yield return (root, new DirectoryInfo(root).EnumerateFiles("*", options)
+                .Where(f => !destinations.Any(d => IsInside(f.FullName, d))));
+        }
+    }
 
+    private void ExtractArchives(PluginConfiguration config, bool manual, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        var current = new HashSet<string>();
+        foreach (var (root, files) in WatchedFiles(config))
+        {
+            var sets = ArchiveSet.Group(files.Where(f => WorkFolder(f, root) is null));
+            foreach (var set in sets)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 long size;
                 DateTime modified;
                 try
                 {
-                    size = file.Length;
-                    modified = file.LastWriteTimeUtc;
+                    size = set.Volumes.Sum(v => v.Length);
+                    modified = set.Volumes.Max(v => v.LastWriteTimeUtc);
                 }
                 catch (IOException)
                 {
                     continue;
                 }
 
-                if (size < Math.Max(0, config.MinimumSizeMb) * 1024L * 1024L || size == 0 || IsSample(file, size))
+                current.Add(set.First);
+                var stable = IsStable(_seenArchives, set.First, size, modified, now, Stability(config), manual);
+                var signature = string.Create(CultureInfo.InvariantCulture, $"archive|{set.First}|{size}|{modified.Ticks}");
+                if (!stable || set.Volumes.Any(HasPartialMarker) || _failedArchives.Contains(signature) || Processed.Contains(signature))
                 {
                     continue;
                 }
 
-                current.Add(file.FullName);
-                if (!_seen.TryGetValue(file.FullName, out var seen) || seen.Size != size || seen.Modified != modified)
+                try
                 {
-                    seen = new Observation(size, modified, now);
-                    _seen[file.FullName] = seen;
-                }
+                    if (set.Problem is not null)
+                    {
+                        throw new InvalidDataException(set.Problem);
+                    }
 
-                if (now - seen.Since >= stability || (manual && now - modified >= stability))
+                    if (ExtractArchive(set, config, cancellationToken))
+                    {
+                        Processed.Add(signature);
+                        SaveProcessed();
+                    }
+                }
+                catch (OperationCanceledException)
                 {
-                    ready.Add((root, file));
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Archive abîmée ou chiffrée : nouvel essai seulement si elle change ou en lancement manuel.
+                    _failedArchives.Add(signature);
+                    var reason = ex is CryptographicException ? "protégée par mot de passe" : ex.Message;
+                    ReportOnce(set.First, "archive non extraite : " + reason);
                 }
             }
         }
 
-        foreach (var gone in _seen.Keys.Where(k => !current.Contains(k)).ToList())
+        foreach (var gone in _seenArchives.Keys.Where(k => !current.Contains(k)).ToList())
         {
-            _seen.Remove(gone);
+            _seenArchives.Remove(gone);
             _reported.RemoveWhere(r => r.StartsWith(gone + "|", StringComparison.Ordinal));
         }
-
-        return ready;
     }
+
+    /// <returns>Vrai si l'archive est traitée et ne doit plus être examinée.</returns>
+    private bool ExtractArchive(ArchiveSet set, PluginConfiguration config, CancellationToken cancellationToken)
+    {
+        var work = Path.Combine(set.Volumes[0].DirectoryName!, set.Stem + WorkSuffix);
+        var targets = new Dictionary<string, (string Path, long Size)>();
+        using (var archive = ArchiveFactory.OpenArchive(set.Volumes.ToArray()))
+        {
+            var entries = archive.Entries.Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key)).ToList();
+            var videos = entries
+                .Where(e => VideoExtensions.Contains(Path.GetExtension(e.Key!))
+                    && e.Size > 0
+                    && e.Size >= MinimumSize(config)
+                    && !IsSample(EntryName(e.Key!), EntryFolder(e.Key!), e.Size))
+                .ToList();
+            if (videos.Count == 0)
+            {
+                _logger.LogInformation("Tri Auto : aucune vidéo à extraire dans {Path}", set.First);
+                return true;
+            }
+
+            var prefixes = videos.Select(v => v.Key![..^Path.GetExtension(v.Key!).Length] + ".").ToList();
+            var wanted = videos.Concat(entries.Where(e => config.MoveSubtitles
+                && e.Size > 0
+                && SubtitleExtensions.Contains(Path.GetExtension(e.Key!))
+                && prefixes.Any(p => e.Key!.StartsWith(p, StringComparison.OrdinalIgnoreCase)))).ToList();
+            if (wanted.Any(e => e.IsEncrypted))
+            {
+                throw new InvalidDataException("protégée par mot de passe");
+            }
+
+            if (config.DryRun)
+            {
+                ReportOnce(set.First, "[simulation] serait extraite : " + string.Join(", ", videos.Select(v => EntryName(v.Key!))));
+                return false;
+            }
+
+            var total = wanted.Sum(e => e.Size);
+            if (!HasSpace(set.Volumes[0].DirectoryName!, total))
+            {
+                ReportOnce(set.First, "espace disque insuffisant pour extraire l'archive");
+                return false;
+            }
+
+            foreach (var entry in wanted)
+            {
+                targets.TryAdd(entry.Key!, (EntryTarget(work, entry.Key!), entry.Size));
+            }
+
+            _logger.LogInformation("Tri Auto : extraction de {Path}", set.First);
+            try
+            {
+                var remaining = new HashSet<string>(targets.Keys);
+                if (archive.IsSolid || archive.Type == ArchiveType.SevenZip)
+                {
+                    // Ces formats doivent être lus dans l'ordre.
+                    using var reader = archive.ExtractAllEntries();
+                    while (remaining.Count > 0 && reader.MoveToNextEntry())
+                    {
+                        var key = reader.Entry.Key;
+                        if (key is not null && !reader.Entry.IsDirectory && remaining.Remove(key))
+                        {
+                            using var stream = reader.OpenEntryStream();
+                            WriteEntry(stream, targets[key].Path, targets[key].Size, cancellationToken);
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var entry in wanted)
+                    {
+                        if (remaining.Remove(entry.Key!))
+                        {
+                            using var stream = entry.OpenEntryStream();
+                            WriteEntry(stream, targets[entry.Key!].Path, targets[entry.Key!].Size, cancellationToken);
+                        }
+                    }
+                }
+
+                if (remaining.Count > 0)
+                {
+                    throw new InvalidDataException("contenu incomplet");
+                }
+            }
+            catch
+            {
+                foreach (var target in targets.Values)
+                {
+                    File.Delete(target.Path + TempSuffix);
+                    DeleteEmptyParents(Path.GetDirectoryName(target.Path), set.Volumes[0].DirectoryName!);
+                }
+
+                throw;
+            }
+        }
+
+        // Tout est extrait et contrôlé : les fichiers prennent leur vrai nom.
+        foreach (var target in targets.Values)
+        {
+            File.Move(target.Path + TempSuffix, target.Path, true);
+        }
+
+        if (config.DeleteArchives)
+        {
+            foreach (var volume in set.Volumes)
+            {
+                try
+                {
+                    volume.Delete();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("Tri Auto : archive non supprimée {Path} : {Message}", volume.FullName, ex.Message);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static void WriteEntry(Stream source, string target, long size, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        using var output = new FileStream(target + TempSuffix, FileMode.Create, FileAccess.Write, FileShare.None);
+        var buffer = new byte[1 << 20];
+        long written = 0;
+        int read;
+        while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            written += read;
+            if (written > size)
+            {
+                throw new InvalidDataException("taille supérieure à celle annoncée");
+            }
+
+            output.Write(buffer, 0, read);
+        }
+
+        if (written != size)
+        {
+            throw new InvalidDataException("fichier incomplet dans l'archive");
+        }
+    }
+
+    /// <summary>Chemin sûr : une archive piégée ("../..") ne peut pas écrire hors du dossier de travail.</summary>
+    private static string EntryTarget(string work, string key)
+    {
+        var parts = key.Split('/', '\\').Select(SafeName).Where(p => p.Length > 0).ToArray();
+        var target = Path.GetFullPath(Path.Combine(work, Path.Combine(parts)));
+        if (parts.Length == 0 || SamePath(target, work) || !IsInside(target, work))
+        {
+            throw new InvalidDataException("nom de fichier refusé : " + key);
+        }
+
+        return target;
+    }
+
+    private static string EntryName(string key) => key.Split('/', '\\')[^1];
+
+    private static string? EntryFolder(string key) => key.Split('/', '\\').Reverse().Skip(1).FirstOrDefault();
+
+    private static bool HasSpace(string folder, long needed)
+    {
+        try
+        {
+            return new DriveInfo(folder).AvailableFreeSpace > needed + (200L * 1024 * 1024);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            // Partage réseau sans information : on tente, l'extraction échouera proprement si le disque est plein.
+            return true;
+        }
+    }
+
+    private static DirectoryInfo? WorkFolder(FileInfo file, string root)
+    {
+        for (var dir = file.Directory; dir is not null && !SamePath(dir.FullName, root) && IsInside(dir.FullName, root); dir = dir.Parent)
+        {
+            if (dir.Name.EndsWith(WorkSuffix, StringComparison.Ordinal))
+            {
+                return dir;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsStable(Dictionary<string, Observation> observations, string path, long size, DateTime modified, DateTime now, TimeSpan delay, bool manual)
+    {
+        if (!observations.TryGetValue(path, out var seen) || seen.Size != size || seen.Modified != modified)
+        {
+            seen = new Observation(size, modified, now);
+            observations[path] = seen;
+        }
+
+        return now - seen.Since >= delay || (manual && now - modified >= delay);
+    }
+
+    private static TimeSpan Stability(PluginConfiguration config) => TimeSpan.FromSeconds(Math.Max(10, config.StabilitySeconds));
+
+    private static long MinimumSize(PluginConfiguration config) => Math.Max(0, config.MinimumSizeMb) * 1024L * 1024L;
+
+    private static bool HasPartialMarker(FileInfo file) => PartialSuffixes.Any(s => File.Exists(file.FullName + s));
 
     private bool Process(string root, FileInfo file, PluginConfiguration config)
     {
         var source = file.FullName;
-        var keepsSource = config.Operation != FileOperation.Move;
+        var work = WorkFolder(file, root);
+
+        // Une vidéo extraite est notre propre copie : elle est toujours déplacée.
+        var operation = work is null ? config.Operation : FileOperation.Move;
+        var keepsSource = operation != FileOperation.Move;
         var signature = string.Create(CultureInfo.InvariantCulture, $"{source}|{file.Length}|{file.LastWriteTimeUtc.Ticks}");
         if (keepsSource && Processed.Contains(signature))
         {
@@ -209,7 +499,7 @@ public sealed class SorterService
 
         var subtitles = config.MoveSubtitles ? FindSubtitles(file) : new List<FileInfo>();
         Directory.CreateDirectory(folder);
-        Transfer(source, target, config.Operation);
+        Transfer(source, target, operation);
         _logger.LogInformation("Tri Auto : {Source} -> {Target}", source, target);
 
         foreach (var subtitle in subtitles)
@@ -219,7 +509,7 @@ public sealed class SorterService
             {
                 if (!File.Exists(subtitleTarget))
                 {
-                    Transfer(subtitle.FullName, subtitleTarget, config.Operation);
+                    Transfer(subtitle.FullName, subtitleTarget, operation);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -237,6 +527,10 @@ public sealed class SorterService
         {
             DeleteEmptyParents(file.DirectoryName, root);
         }
+        else if (work?.Parent is not null)
+        {
+            DeleteEmptyParents(file.DirectoryName, work.Parent.FullName);
+        }
 
         return true;
     }
@@ -246,7 +540,18 @@ public sealed class SorterService
         var parents = new List<string>();
         for (var dir = file.Directory; dir is not null && !SamePath(dir.FullName, root) && IsInside(dir.FullName, root); dir = dir.Parent)
         {
-            parents.Add(dir.Name);
+            if (!dir.Name.EndsWith(WorkSuffix, StringComparison.Ordinal))
+            {
+                parents.Add(dir.Name);
+                continue;
+            }
+
+            // Le nom de l'archive n'aide que s'il est parlant ("Dark.S01.rar", pas "xyz.rar").
+            var stem = dir.Name[..^WorkSuffix.Length];
+            if (NameParser.IsInformative(stem) || SamePath(dir.Parent!.FullName, root))
+            {
+                parents.Add(stem);
+            }
         }
 
         var parsed = NameParser.Parse(Path.GetFileNameWithoutExtension(file.Name), parents, Lines(config.AnimeGroups));
@@ -483,10 +788,10 @@ public sealed class SorterService
         }
     }
 
-    private static bool IsSample(FileInfo file, long size)
+    private static bool IsSample(string name, string? folder, long size)
         => size < 200L * 1024 * 1024
-            && (Regex.IsMatch(file.Name, @"(?<![a-z])sample(?![a-z])", RegexOptions.IgnoreCase)
-                || string.Equals(file.Directory?.Name, "sample", StringComparison.OrdinalIgnoreCase));
+            && (Regex.IsMatch(name, @"(?<![a-z])sample(?![a-z])", RegexOptions.IgnoreCase)
+                || string.Equals(folder, "sample", StringComparison.OrdinalIgnoreCase));
 
     private static List<string> Lines(string? value)
         => (value ?? string.Empty)

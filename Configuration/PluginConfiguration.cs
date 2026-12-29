@@ -48,6 +48,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool DeleteEmptyFolders { get; set; }
 
+    /// <summary>Extrait les vidéos des archives RAR, ZIP et 7z.</summary>
+    public bool ExtractArchives { get; set; }
+
+    /// <summary>Supprime l'archive après une extraction réussie.</summary>
+    public bool DeleteArchives { get; set; }
+
     public bool ScanLibraryAfterSort { get; set; } = true;
 
     /// <summary>Titres toujours classés en anime, un par ligne.</summary>

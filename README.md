@@ -33,6 +33,16 @@ puis chercher « Tri Auto » dans les logs. Décocher quand le résultat convien
   Un torrent en pause peut tromper ce contrôle : configurer un dossier séparé pour les
   téléchargements incomplets dans le client torrent, et ne pas le surveiller.
 
+## Archives
+
+Avec « Extraire les vidéos des archives », le plugin ouvre les `.rar` (y compris `.part1.rar` et `.r00`),
+`.zip` et `.7z` (y compris `.001`), en extrait seulement les vidéos et leurs sous-titres, puis les range.
+L'extraction se fait dans un dossier temporaire `Nom.triauto`, à côté de l'archive : prévoir la place.
+Une archive abîmée ou incomplète est signalée dans les logs et laissée en place.
+L'archive est conservée, sauf si la suppression est cochée.
+
+L'extraction utilise [SharpCompress](https://github.com/adamhathcock/sharpcompress) (licence MIT).
+
 ## Comment un anime est reconnu
 
 Dans l'ordre :
@@ -47,7 +57,8 @@ sauf si le titre est dans la liste ou déjà présent côté animes.
 
 ## Limites
 
-- Les archives (.rar, .zip) ne sont pas extraites.
+- Archives : les ZIP découpés en `.z01`, les archives protégées par mot de passe et les archives
+  contenues dans une autre archive ne sont pas extraits.
 - Les sous-titres sont rangés s'ils sont à côté de la vidéo et portent le même nom.
 
 ## Développement
