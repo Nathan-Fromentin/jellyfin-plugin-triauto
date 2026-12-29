@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html>
+<head><title>Tri Auto</title></head>
+<body>
+<div id="TriAutoPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox,emby-textarea">
+  <div data-role="content">
+    <div class="content-primary">
+      <form id="TriAutoForm">
+        <h1>Tri Auto</h1>
+
+        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="Enabled"><span>Surveillance active</span></label>
+        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="DryRun"><span>Simulation (écrit dans les logs, ne touche à aucun fichier)</span></label>
+
+        <h2>Dossiers</h2>
+        <div class="fieldDescription">Avec Docker, indiquez les chemins vus depuis le conteneur.</div>
+        <div class="inputContainer">
+          <label class="textareaLabel" for="taDownloads">Dossiers de téléchargement (un par ligne)</label>
+          <textarea is="emby-textarea" id="taDownloads" class="emby-textarea" rows="2" data-key="DownloadPaths"></textarea>
+        </div>
+        <div class="inputContainer"><input is="emby-input" type="text" id="taMovies" label="Films" data-key="MoviesPath"></div>
+        <div class="inputContainer"><input is="emby-input" type="text" id="taSeries" label="Séries" data-key="SeriesPath"></div>
+        <div class="inputContainer"><input is="emby-input" type="text" id="taAnime" label="Animes (vide : avec les séries)" data-key="AnimePath"></div>
+        <div class="inputContainer"><input is="emby-input" type="text" id="taAnimeMovies" label="Films d'anime (vide : avec les films)" data-key="AnimeMoviesPath"></div>
+        <div class="inputContainer"><input is="emby-input" type="text" id="taUnknown" label="Non reconnus (vide : laisser en place)" data-key="UnknownPath"></div>
+        <div class="inputContainer">
+          <input is="emby-input" type="text" id="taSeason" label="Nom du dossier de saison" data-key="SeasonFolderFormat">
+          <div class="fieldDescription">{0} est remplacé par le numéro : « Season {0} » donne « Season 01 ».</div>
+        </div>
+
+        <h2>Traitement</h2>
+        <div class="selectContainer">
+          <label class="selectLabel" for="taOperation">Action</label>
+          <select is="emby-select" id="taOperation" data-key="Operation">
+            <option value="Move">Déplacer</option>
+            <option value="Copy">Copier</option>
+            <option value="Hardlink">Lien physique (garde le partage torrent, même disque requis)</option>
+          </select>
+        </div>
+        <div class="inputContainer"><input is="emby-input" type="number" min="10" id="taInterval" label="Intervalle entre deux passages (secondes)" data-key="IntervalSeconds"></div>
+        <div class="inputContainer"><input is="emby-input" type="number" min="10" id="taStability" label="Attente sans modification avant tri (secondes)" data-key="StabilitySeconds"></div>
+        <div class="inputContainer"><input is="emby-input" type="number" min="0" id="taMin" label="Ignorer les vidéos plus petites que (Mo)" data-key="MinimumSizeMb"></div>
+        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="MoveSubtitles"><span>Ranger aussi les sous-titres</span></label>
+        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="DeleteEmptyFolders"><span>Supprimer les dossiers devenus vides après déplacement</span></label>
+        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="ScanLibraryAfterSort"><span>Actualiser la médiathèque après un tri</span></label>
+
+        <h2>Reconnaissance</h2>
+        <div class="inputContainer">
+          <label class="textareaLabel" for="taAnimeTitles">Titres à toujours classer en anime (un par ligne)</label>
+          <textarea is="emby-textarea" id="taAnimeTitles" class="emby-textarea" rows="4" data-key="AnimeTitles"></textarea>
+        </div>
+        <div class="inputContainer">
+          <label class="textareaLabel" for="taGroups">Équipes de fansub (une par ligne)</label>
+          <textarea is="emby-textarea" id="taGroups" class="emby-textarea" rows="4" data-key="AnimeGroups"></textarea>
+        </div>
+        <div class="inputContainer">
+          <label class="textareaLabel" for="taAliases">Correspondances de titres (une par ligne)</label>
+          <textarea is="emby-textarea" id="taAliases" class="emby-textarea" rows="3" data-key="Aliases" placeholder="Shingeki no Kyojin = L'Attaque des Titans"></textarea>
+        </div>
+
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Enregistrer</span></button>
+        <button is="emby-button" type="button" id="taRun" class="raised block"><span>Trier maintenant</span></button>
+      </form>
+    </div>
+  </div>
+  <script type="text/javascript">
+    (function () {
+      var pluginId = '6f0f7a52-3c1e-4c0b-9a55-8d2b7e41c9d3';
+      var page = document.querySelector('#TriAutoPage');
+      var form = page.querySelector('#TriAutoForm');
+
+      function fields() { return Array.prototype.slice.call(form.querySelectorAll('[data-key]')); }
+
+      function fail() {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert('Tri Auto : échec de la requête, consultez les logs du serveur.');
+      }
+
+      page.addEventListener('pageshow', function () {
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+          fields().forEach(function (f) {
+            var value = config[f.getAttribute('data-key')];
+            if (f.type === 'checkbox') { f.checked = !!value; } else { f.value = value == null ? '' : value; }
+          });
+          Dashboard.hideLoadingMsg();
+        }).catch(fail);
+      });
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+          fields().forEach(function (f) {
+            var key = f.getAttribute('data-key');
+            if (f.type === 'checkbox') {
+              config[key] = f.checked;
+            } else if (f.type === 'number') {
+              var n = parseInt(f.value, 10);
+              if (!isNaN(n)) { config[key] = n; }
+            } else {
+              config[key] = f.value.trim();
+            }
+          });
+          return ApiClient.updatePluginConfiguration(pluginId, config);
+        }).then(Dashboard.processPluginConfigurationUpdateResult).catch(fail);
+        return false;
+      });
+
+      page.querySelector('#taRun').addEventListener('click', function () {
+        ApiClient.getScheduledTasks({}).then(function (tasks) {
+          var task = tasks.filter(function (t) { return t.Key === 'TriAutoSort'; })[0];
+          if (!task) { throw new Error('tâche absente'); }
+          return ApiClient.startScheduledTask(task.Id);
+        }).then(function () {
+          Dashboard.alert('Tri lancé avec les réglages enregistrés.');
+        }).catch(fail);
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>
