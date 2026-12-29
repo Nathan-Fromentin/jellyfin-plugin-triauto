@@ -63,6 +63,20 @@
         <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="ExtractArchives"><span>Extraire les vidéos des archives RAR, ZIP et 7z</span></label>
         <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="DeleteArchives"><span>Supprimer l'archive après extraction (arrête le partage du torrent)</span></label>
 
+        <h2>Gestionnaire de téléchargement</h2>
+        <div class="inputContainer" style="display:flex;align-items:center;">
+          <div style="flex-grow:1;"><input is="emby-input" type="text" id="taManager" label="Enregistrer dans (vide : premier dossier de téléchargement)" data-key="DownloadManagerPath"></div>
+          <button type="button" is="paper-icon-button-light" class="emby-input-iconbutton taBrowse" data-target="taManager" title="Choisir un dossier" aria-label="Choisir un dossier"><span class="material-icons folder_open" aria-hidden="true"></span></button>
+        </div>
+        <div class="fieldDescription">Pour que les fichiers soient triés, ce dossier doit aussi être surveillé.</div>
+        <div class="inputContainer"><input is="emby-input" type="number" min="1" max="5" id="taMax" label="Téléchargements simultanés (1 à 5)" data-key="MaxDownloads"></div>
+        <div class="inputContainer">
+          <input is="emby-input" type="password" autocomplete="new-password" id="taApiKey" label="Clé API 1fichier" data-key="OneFichierApiKey">
+          <div class="fieldDescription">Nécessite un abonnement 1fichier. La clé se trouve sur 1fichier.com, dans les paramètres du compte.</div>
+        </div>
+        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" data-key="ShowHomeButton"><span>Bouton « Téléchargements » sur l'accueil (administrateurs)</span></label>
+        <button is="emby-button" type="button" id="taOpenDownloads" class="raised block"><span>Ouvrir les téléchargements</span></button>
+
         <h2>Reconnaissance</h2>
         <div class="inputContainer">
           <label class="textareaLabel" for="taAnimeTitles">Titres à toujours classer en anime (un par ligne)</label>
@@ -148,6 +162,10 @@
             }
           });
         });
+      });
+
+      page.querySelector('#taOpenDownloads').addEventListener('click', function () {
+        Dashboard.navigate(Dashboard.getPluginUrl('TriAutoDownloads'));
       });
 
       page.querySelector('#taRun').addEventListener('click', function () {

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html>
+<head><title>Téléchargements</title></head>
+<body>
+<div id="TriAutoDownloadsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-textarea">
+  <style>
+    #TriAutoDownloadsPage .taItem { padding: .9em 1em; margin: .6em 0; border-radius: .4em; background: rgba(127,127,127,.15); }
+    #TriAutoDownloadsPage .taTop { display: flex; align-items: center; gap: .5em; }
+    #TriAutoDownloadsPage .taName { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+    #TriAutoDownloadsPage .taBar { height: .4em; margin: .6em 0; border-radius: .2em; background: rgba(127,127,127,.35); overflow: hidden; }
+    #TriAutoDownloadsPage .taFill { height: 100%; background: #00a4dc; }
+    #TriAutoDownloadsPage .taInfo { font-size: .9em; opacity: .85; overflow-wrap: anywhere; }
+    #TriAutoDownloadsPage .taError { font-size: .9em; margin-top: .3em; overflow-wrap: anywhere; }
+    #TriAutoDownloadsPage .taItem button { flex: none; background: none; border: 0; color: inherit; cursor: pointer; font-size: 1.5em; line-height: 1; padding: .35em; }
+    #TriAutoDownloadsPage .taHead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5em; margin-top: 1.5em; }
+  </style>
+  <div data-role="content">
+    <div class="content-primary">
+      <h1>Téléchargements</h1>
+      <form id="taAddForm">
+        <div class="inputContainer">
+          <label class="textareaLabel" for="taLinks">Liens (un par ligne, directs ou 1fichier)</label>
+          <textarea is="emby-textarea" id="taLinks" class="emby-textarea" rows="4" required></textarea>
+        </div>
+        <div class="inputContainer">
+          <input is="emby-input" type="text" id="taPackage" label="Nom du dossier (facultatif)">
+          <div class="fieldDescription">Regroupe les liens dans un sous-dossier. Un nom comme « Dark S02 » aide aussi au tri.</div>
+        </div>
+        <div class="inputContainer"><input is="emby-input" type="text" id="taPassword" autocomplete="off" label="Mot de passe 1fichier du lien (facultatif)"></div>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Télécharger</span></button>
+      </form>
+      <div class="taHead">
+        <h2 style="margin:0;">File d'attente</h2>
+        <button is="emby-button" type="button" id="taClear" class="raised"><span>Retirer les terminés</span></button>
+      </div>
+      <div id="taList" aria-live="off"></div>
+      <p><a id="taSettings" href="#" class="button-link">Réglages de Tri Auto</a></p>
+    </div>
+  </div>
+  <script type="text/javascript">
+    (function () {
+      var page = document.querySelector('#TriAutoDownloadsPage');
+      var list = page.querySelector('#taList');
+      var timer = null;
+      var last = '';
+      var states = { Queued: 'En attente', Downloading: 'En cours', Paused: 'En pause', Done: 'Terminé', Failed: 'Échec' };
+
+      function call(method, path, data) {
+        var options = { type: method, url: ApiClient.getUrl('TriAuto/Downloads' + path) };
+        if (data) { options.data = JSON.stringify(data); options.contentType = 'application/json'; }
+        if (method === 'GET' || data) { options.dataType = 'json'; }
+        return ApiClient.ajax(options);
+      }
+
+      function el(tag, cls, text) {
+        var e = document.createElement(tag);
+        if (cls) { e.className = cls; }
+        if (text) { e.textContent = text; }
+        return e;
+      }
+
+      function size(n) {
+        var units = ['o', 'Ko', 'Mo', 'Go', 'To'], i = 0;
+        while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+        return n.toLocaleString('fr-FR', { maximumFractionDigits: i > 1 ? 1 : 0 }) + ' ' + units[i];
+      }
+
+      function left(seconds) {
+        if (seconds < 60) { return 'moins d’une minute'; }
+        var h = Math.floor(seconds / 3600), m = Math.round(seconds % 3600 / 60);
+        return (h ? h + ' h ' : '') + m + ' min';
+      }
+
+      function action(icon, label, run) {
+        var b = el('button');
+        b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
+        var s = el('span', 'material-icons ' + icon); s.setAttribute('aria-hidden', 'true');
+        b.appendChild(s);
+        b.addEventListener('click', function () { b.disabled = true; run().then(refresh, refresh); });
+        return b;
+      }
+
+      function render(items) {
+        list.textContent = '';
+        if (!items.length) { list.appendChild(el('p', 'fieldDescription', 'Aucun téléchargement.')); }
+        items.forEach(function (d) {
+          var box = el('div', 'taItem'), top = el('div', 'taTop');
+          box.setAttribute('data-status', d.Status);
+          top.appendChild(el('div', 'taName', d.Name));
+          if (d.Status === 'Queued' || d.Status === 'Downloading') {
+            top.appendChild(action('pause', 'Mettre en pause', function () { return call('POST', '/' + d.Id + '/Pause'); }));
+          }
+          if (d.Status === 'Paused' || d.Status === 'Failed') {
+            top.appendChild(action('play_arrow', 'Reprendre', function () { return call('POST', '/' + d.Id + '/Resume'); }));
+          }
+          top.appendChild(action('close', 'Retirer de la liste', function () { return call('DELETE', '/' + d.Id); }));
+          box.appendChild(top);
+          if (d.Status !== 'Done') {
+            var bar = el('div', 'taBar'), fill = el('div', 'taFill');
+            fill.style.width = (d.Size ? Math.min(100, d.Received * 100 / d.Size) : 0) + '%';
+            bar.appendChild(fill); box.appendChild(bar);
+          }
+          var info = [states[d.Status] || d.Status, d.Host];
+          if (d.Package) { info.push(d.Package); }
+          if (d.Status === 'Done') { info.push(size(d.Size)); }
+          else if (d.Received || d.Size) { info.push(size(d.Received) + (d.Size ? ' sur ' + size(d.Size) : '')); }
+          if (d.Status === 'Downloading' && d.Speed) {
+            info.push(size(d.Speed) + '/s');
+            if (d.Size) { info.push(left((d.Size - d.Received) / d.Speed)); }
+          }
+          box.appendChild(el('div', 'taInfo', info.join(' · ')));
+          if (d.Message) { box.appendChild(el('div', 'taError', d.Message)); }
+          list.appendChild(box);
+        });
+      }
+
+      function refresh() {
+        return call('GET', '').then(function (items) {
+          var text = JSON.stringify(items);
+          if (text !== last) { last = text; render(items); }
+        }).catch(function () {
+          last = '';
+          list.textContent = 'Liste indisponible, nouvel essai en cours…';
+        });
+      }
+
+      function stop() { clearInterval(timer); timer = null; }
+
+      page.addEventListener('pageshow', function () {
+        stop();
+        last = '';
+        refresh();
+        timer = setInterval(function () {
+          if (!document.body.contains(page)) { stop(); return; }
+          if (!document.hidden) { refresh(); }
+        }, 2000);
+      });
+      page.addEventListener('pagehide', stop);
+
+      page.querySelector('#taAddForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var links = page.querySelector('#taLinks');
+        call('POST', '', {
+          Links: links.value,
+          Package: page.querySelector('#taPackage').value,
+          Password: page.querySelector('#taPassword').value
+        }).then(function (r) {
+          if (!r.Added) { Dashboard.alert('Aucun nouveau lien trouvé : vérifiez le texte, ou la file d’attente.'); return; }
+          links.value = '';
+          page.querySelector('#taPackage').value = '';
+          page.querySelector('#taPassword').value = '';
+          return refresh();
+        }).catch(function () { Dashboard.alert('Les liens n’ont pas pu être ajoutés.'); });
+        return false;
+      });
+
+      page.querySelector('#taClear').addEventListener('click', function () { call('POST', '/ClearDone').then(refresh, refresh); });
+      page.querySelector('#taSettings').addEventListener('click', function (e) {
+        e.preventDefault();
+        Dashboard.navigate(Dashboard.getPluginUrl('Tri Auto'));
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>

@@ -24,5 +24,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Configuration\configPage.html" />
+    <EmbeddedResource Include="Web\downloads.html" />
+    <EmbeddedResource Include="Web\home.js" />
   </ItemGroup>
 </Project>

@@ -56,6 +56,15 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool ScanLibraryAfterSort { get; set; } = true;
 
+    /// <summary>Dossier du gestionnaire de téléchargement. Vide = premier dossier surveillé.</summary>
+    public string DownloadManagerPath { get; set; } = string.Empty;
+
+    public int MaxDownloads { get; set; } = 2;
+
+    public string OneFichierApiKey { get; set; } = string.Empty;
+
+    public bool ShowHomeButton { get; set; } = true;
+
     /// <summary>Titres toujours classés en anime, un par ligne.</summary>
     public string AnimeTitles { get; set; } = string.Empty;
 

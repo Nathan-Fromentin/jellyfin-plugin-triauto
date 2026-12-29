@@ -1,0 +1,300 @@
+"""Teste le gestionnaire de téléchargement, le bouton d'accueil et les réglages dans un vrai Jellyfin."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from playwright.sync_api import sync_playwright
+
+image, dlls, shots = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+shots.mkdir(exist_ok=True)
+base = pathlib.Path(tempfile.mkdtemp())
+config, media = base / "config", base / "media"
+plugins = config / "plugins"
+(plugins / "configurations").mkdir(parents=True)
+shutil.copytree(dlls, plugins / "TriAuto")
+(base / "cache").mkdir()
+for d in ("dl", "films", "series", "animes"):
+    (media / d).mkdir(parents=True)
+KEY = "cle-de-test-123"
+(plugins / "configurations/Jellyfin.Plugin.TriAuto.xml").write_text(f"""<?xml version="1.0" encoding="utf-8"?>
+<PluginConfiguration>
+  <DownloadPaths>/media/dl</DownloadPaths><MoviesPath>/media/films</MoviesPath><SeriesPath>/media/series</SeriesPath>
+  <IntervalSeconds>10</IntervalSeconds><StabilitySeconds>10</StabilitySeconds><MinimumSizeMb>1</MinimumSizeMb>
+  <OneFichierApiKey>{KEY}</OneFichierApiKey><MaxDownloads>5</MaxDownloads>
+</PluginConfiguration>""")
+
+DATA = os.urandom(6 * 1024 * 1024)
+MD5 = hashlib.md5(DATA).hexdigest()
+hits, api_calls = [], []
+
+
+class Fake(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        api_calls.append((time.time(), self.path, self.headers["Authorization"], body))
+        fid = body["url"].split("?")[1]
+        code, answer = 403, {"status": "KO", "message": "Resource not found #1"}
+        if self.headers["Authorization"] != "Bearer " + KEY:
+            answer = {"status": "KO", "message": "Not authenticated #247"}
+        elif fid == "flood12345":
+            answer = {"status": "KO", "message": "Flood detected: IP Locked #374"}
+        elif fid == "motdepasse" and body.get("pass") != "abc":
+            answer = {"status": "KO", "message": "Invalid password. Resource not allowed #772"}
+        elif fid in ("bonfichier", "motdepasse"):
+            code, answer = 200, {"status": "OK", "message": "", "url": f"http://127.0.0.1:9999/token/{fid}"}
+        raw = json.dumps(answer).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        hits.append((self.path, self.headers.get("Range"), self.headers.get("Authorization")))
+        if self.path == "/redirige":
+            self.send_response(302)
+            self.send_header("Location", "/Alien.1979.1080p.mkv")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if self.path == "/absent":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if self.path == "/page":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            return self.wfile.write(b"hi")
+        start = int(re.match(r"bytes=(\d+)-", self.headers["Range"])[1]) if self.headers.get("Range") else 0
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("ETag", '"v1"')
+        self.send_header("Content-Length", str(len(DATA) - start))
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{len(DATA) - 1}/{len(DATA)}")
+        names = {"/token/bonfichier": "Dark.S01E04.mkv", "/token/motdepasse": "Dark.S01E05.mkv", "/piege": "../../../evasion.bin"}
+        if self.path in names:
+            self.send_header("Content-Disposition", f'attachment; filename="{names[self.path]}"')
+        self.end_headers()
+        try:
+            if self.path == "/Dune.2021.1080p.mkv" and not start:
+                self.wfile.write(DATA[: 2 * 1024 * 1024])   # coupure en plein milieu
+                self.wfile.flush()
+                self.connection.shutdown(2)
+                self.close_connection = True
+                return
+            step = 128 * 1024 if self.path == "/lent.bin" else len(DATA)
+            for i in range(start, len(DATA), step):
+                self.wfile.write(DATA[i:i + step])
+                if step < len(DATA):
+                    time.sleep(0.5)
+        except OSError:
+            self.close_connection = True
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 9999), Fake)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+errors = []
+
+
+def check(ok, message):
+    print("OK " if ok else "KO ", message, flush=True)
+    if not ok:
+        errors.append(message)
+
+
+URL = "http://127.0.0.1:8096"
+CLIENT = 'MediaBrowser Client="test", Device="test", DeviceId="test", Version="1"'
+token = None
+
+
+def api(method, path, data=None, auth=True):
+    header = CLIENT + (f', Token="{token}"' if token and auth else "")
+    req = urllib.request.Request(URL + path, method=method, data=None if data is None else json.dumps(data).encode(),
+                                 headers={"Authorization": header, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        raw = r.read()
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def code(*a, **k):
+    try:
+        api(*a, **k)
+        return 200
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def wait(test, seconds=60):
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            if test():
+                return True
+        except (OSError, urllib.error.URLError):
+            pass
+        time.sleep(1)
+    return False
+
+
+def items():
+    return {d["Name"]: d for d in api("GET", "/TriAuto/Downloads")}
+
+
+def md5(p):
+    p = media / p
+    return p.is_file() and hashlib.md5(p.read_bytes()).hexdigest() == MD5
+
+
+def start():
+    subprocess.run(["docker", "run", "-d", "--name", "jf", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
+                    "-e", "TRIAUTO_1FICHIER_API=http://127.0.0.1:9999/v1",
+                    "-v", f"{config}:/config", "-v", f"{base}/cache:/cache", "-v", f"{media}:/media", image], check=True)
+
+
+def ui():
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for size, label in (((1280, 800), "ordinateur"), ((390, 844), "telephone")):
+            page = browser.new_page(viewport={"width": size[0], "height": size[1]}, locale="fr-FR")
+            page.on("pageerror", lambda e: print("erreur page :", str(e)[:200]))
+            page.goto(URL + "/web/")
+            page.wait_for_timeout(5000)
+            page.screenshot(path=shots / f"{label}-0-connexion.png")
+            if page.locator("#txtManualName").count() and not page.locator("#txtManualName").is_visible():
+                page.locator(".btnManual").click()
+            page.fill("#txtManualName", "admin")
+            page.fill("#txtManualPassword", "motdepasse-test")
+            page.locator(".manualLoginForm button[type=submit]").click()
+            button = page.locator("#triAutoHomeButton")
+            try:
+                button.wait_for(state="visible", timeout=20000)
+                check(True, f"bouton d'accueil visible ({label})")
+            except Exception:
+                check(False, f"bouton d'accueil visible ({label})")
+                print(page.evaluate("[...document.querySelectorAll('header,.skinHeader,.MuiToolbar-root')].map(e=>e.outerHTML.slice(0,1500)).join('\\n---\\n')"))
+            page.wait_for_timeout(2000)
+            page.screenshot(path=shots / f"{label}-1-accueil.png")
+            if not button.count():
+                continue
+            button.click()
+            page.locator("#TriAutoDownloadsPage .taItem").first.wait_for(timeout=20000)
+            check(page.locator("#triAutoHomeButton").count() <= 1, "un seul bouton")
+            page.wait_for_timeout(1500)
+            page.screenshot(path=shots / f"{label}-2-telechargements.png", full_page=True)
+            link = f"http://127.0.0.1:9999/{label}.bin"
+            page.fill("#taLinks", link)
+            page.locator("#taAddForm button[type=submit]").click()
+            check(wait(lambda: f"{label}.bin" in items(), 15), f"ajout de lien depuis la page ({label})")
+            page.locator("#taSettings").click()
+            page.locator("#taMovies").wait_for(state="visible", timeout=20000)
+            page.wait_for_timeout(2000)
+            check(page.input_value("#taMovies") == "/media/films", f"réglages chargés ({label})")
+            page.fill("#taMax", "4")
+            page.screenshot(path=shots / f"{label}-3-reglages.png", full_page=True)
+            if label == "ordinateur":
+                page.locator("[data-target=taUnknown]").click()
+                page.wait_for_timeout(2500)
+                page.screenshot(path=shots / "ordinateur-4-dossiers.png")
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(1000)
+            page.locator("#TriAutoForm button[type=submit]").click()
+            page.wait_for_timeout(2500)
+            page.close()
+        browser.close()
+    saved = api("GET", "/Plugins/6f0f7a523c1e4c0b9a558d2b7e41c9d3/Configuration")
+    check(saved["MaxDownloads"] == 4 and saved["OneFichierApiKey"] == KEY and saved["MoviesPath"] == "/media/films", "réglages enregistrés")
+
+
+log = ""
+try:
+    start()
+    check(wait(lambda: api("GET", "/System/Info/Public"), 120), "Jellyfin démarre")
+    time.sleep(5)
+    check(wait(lambda: code("GET", "/Startup/User") == 200, 60), "assistant prêt")
+    api("POST", "/Startup/Configuration", {"UICulture": "fr", "MetadataCountryCode": "FR", "PreferredMetadataLanguage": "fr"})
+    api("GET", "/Startup/User")
+    api("POST", "/Startup/User", {"Name": "admin", "Password": "motdepasse-test"})
+    api("POST", "/Startup/Complete")
+    token = api("POST", "/Users/AuthenticateByName", {"Username": "admin", "Pw": "motdepasse-test"})["AccessToken"]
+
+    check(code("GET", "/TriAuto/Downloads", auth=False) == 401, "liste refusée sans connexion")
+    admin, simple = token, api("POST", "/Users/New", {"Name": "simple", "Password": "simple-test"})
+    token = api("POST", "/Users/AuthenticateByName", {"Username": "simple", "Pw": "simple-test"})["AccessToken"]
+    check(code("GET", "/TriAuto/Downloads") == 403 and code("POST", "/TriAuto/Downloads", {"Links": "http://x.test/a"}) == 403, "refusé à un utilisateur ordinaire")
+    token = admin
+
+    r = api("POST", "/TriAuto/Downloads", {"Links": "\n".join([
+        "voici : http://127.0.0.1:9999/Dune.2021.1080p.mkv", "http://127.0.0.1:9999/redirige",
+        "http://127.0.0.1:9999/page", "http://127.0.0.1:9999/absent", "http://127.0.0.1:9999/piege",
+        "http://127.0.0.1:9999/Dune.2021.1080p.mkv", "file:///etc/passwd"])})
+    check(r["Added"] == 5, f"5 liens valides, doublon et file:// ignorés ({r})")
+    check(wait(lambda: md5("films/Dune (2021)/Dune.2021.1080p.mkv"), 90), "coupure reprise, fichier intact et trié")
+    check(any(h[0].startswith("/Dune") and h[1] for h in hits), "reprise avec Range, sans tout retélécharger")
+    check(wait(lambda: md5("films/Alien (1979)/Alien.1979.1080p.mkv"), 60), "redirection suivie, film trié")
+    state = items()
+    check(state["page"]["Status"] == "Failed" and "page web" in state["page"]["Message"], "page web refusée")
+    check(state["absent"]["Status"] == "Failed" and "introuvable" in state["absent"]["Message"], "lien mort signalé")
+    check([str(p.relative_to(base)) for p in base.rglob("evasion.bin")] == ["media/dl/evasion.bin"], "nom piégé confiné")
+
+    api("POST", "/TriAuto/Downloads", {"Links": "https://1fichier.com/?bonfichier&af=42 https://1fichier.com/?flood12345 https://1fichier.com/?inconnu999 https://1fichier.com/dir/abcdef"})
+    api("POST", "/TriAuto/Downloads", {"Links": "https://1fichier.com/?motdepasse", "Password": "abc", "Package": "../Dark S01"})
+    check(wait(lambda: md5("series/Dark/Season 01/Dark.S01E04.mkv") and md5("series/Dark/Season 01/Dark.S01E05.mkv"), 90), "1fichier : fichiers téléchargés et triés")
+    messages = {d["Name"]: (d["Status"], d["Message"]) for d in api("GET", "/TriAuto/Downloads") if "1fichier" in d["Host"]}
+    print(messages)
+    check(any(s == "Queued" and "patienter" in m for s, m in messages.values()), "1fichier : attente respectée")
+    check(any(s == "Failed" and "supprimé" in m for s, m in messages.values()), "1fichier : fichier supprimé signalé")
+    check(any(s == "Failed" and "dossiers" in m for s, m in messages.values()), "1fichier : dossier partagé signalé")
+    check(all(c[3]["url"].startswith("https://1fichier.com/?") and "&" not in c[3]["url"] for c in api_calls), "1fichier : lien nettoyé")
+    gaps = [b[0] - a[0] for a, b in zip(api_calls, api_calls[1:])]
+    check(min(gaps) > 2.5, f"1fichier : appels espacés ({min(gaps):.1f} s)")
+    check(not any(h[2] for h in hits), "clé API jamais envoyée au serveur de fichiers")
+
+    api("POST", "/TriAuto/Downloads", {"Links": "http://127.0.0.1:9999/lent.bin"})
+    check(wait(lambda: items()["lent.bin"]["Received"] > 300000, 20), "progression visible")
+    ident = items()["lent.bin"]["Id"]
+    api("POST", f"/TriAuto/Downloads/{ident}/Pause")
+    time.sleep(3)
+    a = items()["lent.bin"]["Received"]
+    time.sleep(3)
+    check(items()["lent.bin"]["Status"] == "Paused" and items()["lent.bin"]["Received"] == a, "pause")
+    api("POST", f"/TriAuto/Downloads/{ident}/Resume")
+    check(wait(lambda: items()["lent.bin"]["Received"] > a + 200000, 20), "reprise après pause")
+
+    log += subprocess.run(["docker", "logs", "jf"], capture_output=True, text=True).stdout
+    subprocess.run(["docker", "restart", "-t", "20", "jf"], check=True)
+    check(wait(lambda: items().get("lent.bin", {}).get("Received", 0) > a, 90), "reprise après redémarrage de Jellyfin")
+    ui()
+    api("POST", f"/TriAuto/Downloads/{ident}/Resume") if items()["lent.bin"]["Status"] == "Paused" else None
+    if items()["lent.bin"]["Status"] != "Done":
+        check(True, "suppression pendant le téléchargement")
+        api("DELETE", f"/TriAuto/Downloads/{ident}")
+        time.sleep(3)
+    check(not list(media.rglob(f"*{ident}*")), "aucun fichier partiel laissé")
+finally:
+    out = subprocess.run(["docker", "logs", "jf"], capture_output=True, text=True)
+    log += out.stdout + out.stderr
+    subprocess.run(["docker", "rm", "-f", "jf"], stdout=subprocess.DEVNULL)
+    print("\n".join(l[:300] for l in log.splitlines() if "Tri Auto" in l or "TriAuto" in l or "[ERR]" in l))
+check(KEY not in log, "clé API absente des logs")
+sys.exit(1 if errors else 0)

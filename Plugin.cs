@@ -13,12 +13,16 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         Instance = this;
         HistoryFile = Path.Combine(applicationPaths.PluginConfigurationsPath, "Jellyfin.Plugin.TriAuto.history.json");
+        DownloadsFile = Path.Combine(applicationPaths.PluginConfigurationsPath, "Jellyfin.Plugin.TriAuto.downloads.json");
     }
 
     public static Plugin? Instance { get; private set; }
 
     /// <summary>Fichiers déjà copiés ou liés.</summary>
     public string HistoryFile { get; }
+
+    /// <summary>File d'attente des téléchargements.</summary>
+    public string DownloadsFile { get; }
 
     public override string Name => "Tri Auto";
 
@@ -32,6 +36,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         {
             Name = Name,
             EmbeddedResourcePath = "Jellyfin.Plugin.TriAuto.Configuration.configPage.html"
+        };
+        yield return new PluginPageInfo
+        {
+            Name = "TriAutoDownloads",
+            DisplayName = "Téléchargements",
+            EmbeddedResourcePath = "Jellyfin.Plugin.TriAuto.Web.downloads.html",
+            EnableInMainMenu = true,
+            MenuIcon = "download"
         };
     }
 }

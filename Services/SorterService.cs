@@ -417,7 +417,7 @@ public sealed class SorterService
 
     private static string? EntryFolder(string key) => key.Split('/', '\\').Reverse().Skip(1).FirstOrDefault();
 
-    private static bool HasSpace(string folder, long needed)
+    internal static bool HasSpace(string folder, long needed)
     {
         try
         {
@@ -793,19 +793,19 @@ public sealed class SorterService
             && (Regex.IsMatch(name, @"(?<![a-z])sample(?![a-z])", RegexOptions.IgnoreCase)
                 || string.Equals(folder, "sample", StringComparison.OrdinalIgnoreCase));
 
-    private static List<string> Lines(string? value)
+    internal static List<string> Lines(string? value)
         => (value ?? string.Empty)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
 
-    private static string SafeName(string value)
+    internal static string SafeName(string value)
     {
         // Caractères interdits sous Windows, retirés partout (partages réseau).
         var cleaned = Regex.Replace(value, @"[<>:""/\\|?*\x00-\x1F]", " ");
         return Regex.Replace(cleaned, @"\s{2,}", " ").Trim(' ', '.');
     }
 
-    private static string FullPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path.Trim()));
+    internal static string FullPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path.Trim()));
 
     private static bool SamePath(string a, string b) => string.Equals(FullPath(a), FullPath(b), PathComparison);
 

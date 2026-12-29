@@ -2,3 +2,4 @@ bin/
 obj/
 dist/
 release/
+__pycache__/
